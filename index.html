@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NR1 - Viking HQ Management & Fairness</title>
+    <title> - Viking HQ Management & Fairness</title>
     <!-- PWA Manifest -->
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#1e293b">
@@ -27,8 +27,8 @@
 
     <div class="container mt-4 mb-5">
         <div class="text-center mb-4">
-            <h1 class="text-warning">🛡️ NR1 - Viking HQ Management (Fairness)</h1>
-            <p class="text-muted">Select your nickname from the alliance directory to register. Allocation is automated in real-time!</p>
+            <h1 class="text-warning">🛡️  - Viking HQ Management (Fairness)</h1>
+            <p class="text-muted">Select your nickname from the alliance directory to register. Allocation fills progressively like a stack!</p>
         </div>
 
         <!-- Member Registration Section -->
@@ -47,13 +47,16 @@
             <div id="registrationFeedback" class="mt-3"></div>
         </div>
 
-        <!-- Command Panel (Reset Only, Generation is now automatic) -->
+        <!-- Command Panel -->
         <div class="card card-custom p-4 mb-4">
             <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
                 <h3 class="m-0">Command Panel</h3>
-                <button class="btn btn-outline-danger fw-bold" onclick="openResetModal()">Reset Event Session</button>
+                <div class="d-flex gap-2">
+                    <button class="btn btn-outline-warning fw-bold" onclick="openAdminResetModal()">🛠️ ADMIN : Reset All & Counters</button>
+                    <button class="btn btn-outline-danger fw-bold" onclick="openResetModal()">Reset Event Session</button>
+                </div>
             </div>
-            <p class="text-muted small m-0 mt-2">Registrations automatically fill the 4 waves (15 max / wave: D1-W10, D1-W20, D2-W10, D2-W20) prioritizing members with fewer past selections.</p>
+            <p class="text-muted small m-0 mt-2">Registrations fill the 4 waves sequentially (15 max / wave: D1-W10, D1-W20, D2-W10, D2-W20) without shifting already allocated players.</p>
         </div>
 
         <!-- Display Lists -->
@@ -83,7 +86,6 @@
     </div>
 
     <!-- Bootstrap Modals for Popups -->
-    <!-- Generic Notification Modal -->
     <div class="modal fade" id="infoModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
@@ -99,7 +101,6 @@
         </div>
     </div>
 
-    <!-- Confirm Action Modal (Remove / Reset) -->
     <div class="modal fade" id="confirmModal" tabindex="-1" aria-hidden="true">
         <div class="modal-dialog modal-dialog-centered">
             <div class="modal-content">
@@ -139,7 +140,6 @@
         const vikingPlayersRef = db.ref('viking_players'); 
         const allocationRef = db.ref('viking_allocations'); 
 
-        // Bootstrap Modal Helper Functions
         function showInfoModal(title, message) {
             document.getElementById('infoModalTitle').innerText = title;
             document.getElementById('infoModalBody').innerHTML = message;
@@ -184,7 +184,7 @@
             });
         });
 
-        // 2. Register member & trigger automatic real-time allocation
+        // 2. Register member & trigger stack allocation
         document.getElementById('vikingForm').addEventListener('submit', (e) => {
             e.preventDefault();
             const playerName = document.getElementById('memberSelect').value;
@@ -198,8 +198,9 @@
                         count: 0,
                         registeredAt: Date.now()
                     }).then(() => {
+                        document.getElementById('vikingForm'.reset); // Note: handled below properly
                         document.getElementById('vikingForm').reset();
-                        runAutomatedAllocation(playerName);
+                        runStackAllocation(playerName);
                     });
                 } else {
                     showInfoModal("Already Registered", `<strong>${playerName}</strong> is already registered on the Viking list.`);
@@ -208,70 +209,99 @@
             });
         });
 
-        // 3. Automated Fairness Allocation Engine
-        function runAutomatedAllocation(justRegisteredName = null) {
-            vikingPlayersRef.once('value', (snapshot) => {
-                const data = snapshot.val();
-                if (!data) return;
+        // 3. Stack-based Allocation Engine (Preserves existing assignments)
+        function runStackAllocation(justRegisteredName = null) {
+            // Fetch both players and current allocations simultaneously
+            Promise.all([
+                new Promise(resolve => vikingPlayersRef.once('value', snap => resolve(snap.val()))),
+                new Promise(resolve => allocationRef.once('value', snap => resolve(snap.val())))
+            ]).then(([playersData, allocData]) => {
+                if (!playersData) return;
 
-                let playersList = [];
-                for (let id in data) {
-                    playersList.push({ id: id, name: data[id].name, count: data[id].count || 0 });
+                // Build list of all players
+                let allPlayers = [];
+                for (let id in playersData) {
+                    allPlayers.push({ id: id, name: playersData[id].name, count: playersData[id].count || 0, registeredAt: playersData[id].registeredAt || 0 });
                 }
 
-                // Fairness sorting: lowest count first, random tie-breaker
-                playersList.sort((a, b) => {
-                    if (a.count !== b.count) {
-                        return a.count - b.count;
-                    }
-                    return Math.random() - 0.5;
-                });
-
-                const waves = [
+                // Initialize waves structure
+                let waves = [
                     { name: "Day 1 - Wave 10", limit: 15, assigned: [] },
                     { name: "Day 1 - Wave 20", limit: 15, assigned: [] },
                     { name: "Day 2 - Wave 10", limit: 15, assigned: [] },
                     { name: "Day 2 - Wave 20", limit: 15, assigned: [] }
                 ];
 
-                let playerIndex = 0;
-                let updates = {};
+                let alreadyAssignedIds = new Set();
+                let playerWaveMap = {};
 
+                // If previous allocations exist, preserve them strictly
+                if (allocData && allocData.waves) {
+                    allocData.waves.forEach((oldWave, idx) => {
+                        if (oldWave.assigned) {
+                            oldWave.assigned.forEach(p => {
+                                // Verify player still exists in active players list
+                                if (playersData[p.id]) {
+                                    waves[idx].assigned.push(p);
+                                    alreadyAssignedIds.add(p.id);
+                                    playerWaveMap[p.name] = waves[idx].name;
+                                }
+                            });
+                        }
+                    });
+                }
+
+                // Identify newly registered players who are not yet assigned anywhere
+                let unassignedNewPlayers = allPlayers.filter(p => !alreadyAssignedIds.has(p.id));
+
+                // Sort unassigned players by fairness (lowest count first), then registration time (FIFO stack)
+                unassignedNewPlayers.sort((a, b) => {
+                    if (a.count !== b.count) {
+                        return a.count - b.count;
+                    }
+                    return a.registeredAt - b.registeredAt;
+                });
+
+                let updates = {};
+                let newlyAssignedNamesList = [];
+
+                // Fill the waves sequentially like a stack
                 for (let wave of waves) {
-                    while (wave.assigned.length < wave.limit && playerIndex < playersList.length) {
-                        let selectedPlayer = playersList[playerIndex];
-                        wave.assigned.push(selectedPlayer);
-                        updates[selectedPlayer.id + '/count'] = selectedPlayer.count + 1;
-                        playerIndex++;
+                    while (wave.assigned.length < wave.limit && unassignedNewPlayers.length > 0) {
+                        let playerToAssign = unassignedNewPlayers.shift();
+                        wave.assigned.push({
+                            id: playerToAssign.id,
+                            name: playerToAssign.name,
+                            count: playerToAssign.count + 1
+                        });
+                        updates[playerToAssign.id + '/count'] = playerToAssign.count + 1;
+                        playerWaveMap[playerToAssign.name] = wave.name;
+                        newlyAssignedNamesList.push(playerToAssign.name);
                     }
                 }
 
-                let unassigned = playersList.slice(playerIndex);
+                // Remaining unassigned players go to overflow
+                let unassignedOverflow = unassignedNewPlayers;
 
                 db.ref().update({
                     'viking_allocations': {
                         waves: waves,
-                        unassigned: unassigned
+                        unassigned: unassignedOverflow
                     }
                 }).then(() => {
-                    vikingPlayersRef.update(updates);
+                    if (Object.keys(updates).length > 0) {
+                        vikingPlayersRef.update(updates);
+                    }
 
                     if (justRegisteredName) {
-                        let assignedWave = null;
-                        for (let wave of waves) {
-                            if (wave.assigned.some(p => p.name === justRegisteredName)) {
-                                assignedWave = wave.name;
-                                break;
-                            }
-                        }
-
+                        let assignedWave = playerWaveMap[justRegisteredName];
                         const feedbackBox = document.getElementById('registrationFeedback');
                         if (assignedWave) {
                             feedbackBox.innerHTML = `<div class="alert alert-success py-2 mb-0">✅ Success! <strong>${justRegisteredName}</strong> has been assigned to: <strong>${assignedWave}</strong>.</div>`;
-                            showInfoModal("Registration Confirmed", `Welcome to the event, <strong>${justRegisteredName}</strong>!<br><br>You have been automatically assigned to: <span class="text-warning fw-bold">${assignedWave}</span>.`);
+                            showInfoModal("Registration Confirmed", `Welcome to the event, <strong>${justRegisteredName}</strong>!<br><br>You have been assigned to: <span class="text-warning fw-bold">${assignedWave}</span>.`);
                         } else {
-                            feedbackBox.innerHTML = `<div class="alert alert-warning py-2 mb-0">⏳ <strong>${justRegisteredName}</strong>: HQ is full (60 slots reached). You are placed in priority overflow for next time!</div>`;
-                            showInfoModal("Registration Note", `Hello <strong>${justRegisteredName}</strong>,<br><br>All 60 HQ slots are currently full. Don't worry, you are safely registered and will have <strong>priority for the next allocation</strong>!`);
+                            feedbackBox.innerHTML = `<div class="alert alert-warning py-2 mb-0">⏳ <strong>${justRegisteredName}</strong>: HQ is full (60 slots reached). You are placed in priority overflow!</div>`;
+                            showInfoModal("Registration Note", `Hello <strong>${justRegisteredName}</strong>,<br><br>All 60 HQ slots are currently full. You are safely registered in priority overflow!`);
                         }
                     }
                 });
@@ -310,12 +340,106 @@
         window.promptRemovePlayer = function(id, name) {
             showConfirmModal("Remove Registration", `Are you sure you want to remove <strong>${name}</strong> from the registrations?`, false, function() {
                 vikingPlayersRef.child(id).remove().then(() => {
-                    runAutomatedAllocation();
+                    // Re-run allocation to fill the gap left by the removed player from overflow/stack
+                    runStackAllocationAfterRemoval();
                 });
             });
         };
 
-        // Reset Event Session Modal Trigger
+        // Special reallocation when a player is removed so a slot opens up
+        function runStackAllocationAfterRemoval() {
+            Promise.all([
+                new Promise(resolve => vikingPlayersRef.once('value', snap => resolve(snap.val()))),
+                new Promise(resolve => allocationRef.once('value', snap => resolve(snap.val())))
+            ]).then(([playersData, allocData]) => {
+                if (!playersData) {
+                    db.ref('viking_allocations').remove();
+                    return;
+                }
+
+                let allPlayers = [];
+                for (let id in playersData) {
+                    allPlayers.push({ id: id, name: playersData[id].name, count: playersData[id].count || 0, registeredAt: playersData[id].registeredAt || 0 });
+                }
+
+                let waves = [
+                    { name: "Day 1 - Wave 10", limit: 15, assigned: [] },
+                    { name: "Day 1 - Wave 20", limit: 15, assigned: [] },
+                    { name: "Day 2 - Wave 10", limit: 15, assigned: [] },
+                    { name: "Day 2 - Wave 20", limit: 15, assigned: [] }
+                ];
+
+                let activePlayerIds = new Set(Object.keys(playersData));
+                let alreadyAssignedIds = new Set();
+
+                // Keep only assigned players who still exist
+                if (allocData && allocData.waves) {
+                    allocData.waves.forEach((oldWave, idx) => {
+                        if (oldWave.assigned) {
+                            oldWave.assigned.forEach(p => {
+                                if (activePlayerIds.has(p.id)) {
+                                    // Decrement count temporarily or keep track? We keep them in their wave.
+                                    waves[idx].assigned.push(p);
+                                    alreadyAssignedIds.add(p.id);
+                                }
+                            });
+                        }
+                    });
+                }
+
+                // Fill any available space in waves from unassigned players
+                let unassignedPlayers = allPlayers.filter(p => !alreadyAssignedIds.has(p.id));
+                unassignedPlayers.sort((a, b) => (a.count !== b.count) ? (a.count - b.count) : (a.registeredAt - b.registeredAt));
+
+                let updates = {};
+                for (let wave of waves) {
+                    while (wave.assigned.length < wave.limit && unassignedPlayers.length > 0) {
+                        let playerToAssign = unassignedPlayers.shift();
+                        wave.assigned.push({
+                            id: playerToAssign.id,
+                            name: playerToAssign.name,
+                            count: playerToAssign.count + 1
+                        });
+                        updates[playerToAssign.id + '/count'] = playerToAssign.count + 1;
+                    }
+                }
+
+                db.ref().update({
+                    'viking_allocations': {
+                        waves: waves,
+                        unassigned: unassignedPlayers
+                    }
+                }).then(() => {
+                    if (Object.keys(updates).length > 0) {
+                        vikingPlayersRef.update(updates);
+                    }
+                });
+            });
+        }
+
+        // Admin Reset All Registrations & Counters Modal Trigger
+        window.openAdminResetModal = function() {
+            showConfirmModal("Admin - Reset All & Counters", "Are you sure you want to <strong>cancel all current registrations</strong> AND <strong>reset all player selections/counters</strong>? Perfect for testing.", true, function() {
+                const passwordInput = document.getElementById('resetPasswordInput');
+                if (!passwordInput || passwordInput.value !== "KASPERNR1") {
+                    showInfoModal("Error", "Incorrect password!");
+                    return;
+                }
+
+                db.ref().update({
+                    'viking_allocations': null,
+                    'viking_players': null
+                }).then(() => {
+                    document.getElementById('registrationFeedback').innerHTML = '';
+                    showInfoModal("Success", "All registrations cleared and session reset successfully!");
+                }).catch((error) => {
+                    console.error("Admin reset error: ", error);
+                    showInfoModal("Error", "An error occurred during admin reset.");
+                });
+            });
+        };
+
+        // Reset Event Session Modal Trigger (Standard Reset)
         window.openResetModal = function() {
             showConfirmModal("Reset Event Session", "Are you sure you want to reset the event for a new session? This will clear current registrations and schedules, but player fairness history counts will be preserved.", true, function() {
                 const passwordInput = document.getElementById('resetPasswordInput');
