@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NR1 - Viking HQ Management & Fairness</title>
+    <!-- PWA Manifest -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#1e293b">
+    <!-- Bootstrap CSS -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        :root { 
+            --bg: #0f172a; --card: #1e293b; --primary: #3b82f6; 
+            --text: #f1f5f9; --danger: #ef4444; --accent: #10b981;
+            --warning: #f59e0b; --truepower: #8b5cf6;
+        }
+        body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 20px; }
+        .container { max-width: 900px; margin: auto; }
+        .card-custom { background: var(--card); border-radius: 16px; box-shadow: 0 4px 20px rgba(0,0,0,0.3); border: none; }
+        select, input { background: #0f172a !important; border: 2px solid #334155 !important; color: white !important; }
+        select:focus, input:focus { border-color: var(--primary) !important; color: white !important; }
+        .modal-content { background-color: var(--card); color: var(--text); border: 1px solid #334155; }
+    </style>
+</head>
+<body class="bg-dark text-light">
+
+    <div class="container mt-4 mb-5">
+        <div class="text-center mb-4">
+            <h1 class="text-warning">🛡️ NR1 - Viking HQ Management (Fairness)</h1>
+            <p class="text-muted">Select your nickname from the alliance directory to register. Allocation is automated in real-time!</p>
+        </div>
+
+        <!-- Member Registration Section -->
+        <div class="card card-custom p-4 mb-4">
+            <h3 class="mb-3">Register for the Event</h3>
+            <form id="vikingForm">
+                <div class="mb-3">
+                    <label for="memberSelect" class="form-label">Choose your nickname (Alliance Directory)</label>
+                    <select class="form-select" id="memberSelect" required>
+                        <option value="" selected disabled>Loading alliance members...</option>
+                    </select>
+                </div>
+                <button type="submit" class="btn btn-warning w-100 fw-bold">Register & Auto-Allocate</button>
+            </form>
+            <!-- Dynamic feedback for the last registered user -->
+            <div id="registrationFeedback" class="mt-3"></div>
+        </div>
+
+        <!-- Command Panel (Reset Only, Generation is now automatic) -->
+        <div class="card card-custom p-4 mb-4">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                <h3 class="m-0">Command Panel</h3>
+                <button class="btn btn-outline-danger fw-bold" onclick="openResetModal()">Reset Event Session</button>
+            </div>
+            <p class="text-muted small m-0 mt-2">Registrations automatically fill the 4 waves (15 max / wave: D1-W10, D1-W20, D2-W10, D2-W20) prioritizing members with fewer past selections.</p>
+        </div>
+
+        <!-- Display Lists -->
+        <div class="row">
+            <!-- Registered Members Pending List -->
+            <div class="col-md-4 mb-4">
+                <div class="card card-custom p-3 h-100">
+                    <h4>Registered Members (<span id="countInscrits">0</span>)</h4>
+                    <hr>
+                    <div id="inscritsContainer" style="max-height: 400px; overflow-y: auto;">
+                        <p class="text-muted">Loading...</p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Wave Allocation Results -->
+            <div class="col-md-8 mb-4">
+                <div class="card card-custom p-3 h-100">
+                    <h4>Wave Schedule (15 slots max / wave)</h4>
+                    <hr>
+                    <div id="wavesContainer">
+                        <p class="text-muted">Waiting for registrations to generate automatic allocation...</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Bootstrap Modals for Popups -->
+    <!-- Generic Notification Modal -->
+    <div class="modal fade" id="infoModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header border-secondary">
+                    <h5 class="modal-title text-warning" id="infoModalTitle">Notification</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body" id="infoModalBody">Message here</div>
+                <div class="modal-footer border-secondary">
+                    <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Confirm Action Modal (Remove / Reset) -->
+    <div class="modal fade" id="confirmModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <div class="modal-header border-secondary">
+                    <h5 class="modal-title text-danger" id="confirmModalTitle">Confirmation Required</h5>
+                    <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body" id="confirmModalBody">
+                    Are you sure?
+                </div>
+                <div class="modal-footer border-secondary">
+                    <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-danger btn-sm" id="confirmModalActionBtn">Confirm</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firebase SDK Compat -->
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
+    <!-- Bootstrap JS Bundle -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+
+    <script>
+        const firebaseConfig = {
+            apiKey: "AIzaSyA8edMWQreJMKrbS8MuowKZl58x7W5vfBU",
+            authDomain: "nr1-vikings.firebaseapp.com",
+            databaseURL: "https://nr1-vikings-default-rtdb.europe-west1.firebasedatabase.app",
+            projectId: "nr1-vikings"
+        };
+
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.database();
+
+        const membersRef = db.ref('alliance_database'); 
+        const vikingPlayersRef = db.ref('viking_players'); 
+        const allocationRef = db.ref('viking_allocations'); 
+
+        // Bootstrap Modal Helper Functions
+        function showInfoModal(title, message) {
+            document.getElementById('infoModalTitle').innerText = title;
+            document.getElementById('infoModalBody').innerHTML = message;
+            new bootstrap.Modal(document.getElementById('infoModal')).show();
+        }
+
+        let confirmCallback = null;
+        function showConfirmModal(title, bodyText, showPassword = false, callback) {
+            document.getElementById('confirmModalTitle').innerText = title;
+            document.getElementById('confirmModalBody').innerHTML = bodyText + 
+                (showPassword ? '<div class="mt-3"><label class="form-label text-warning small">Enter Password:</label><input type="password" id="resetPasswordInput" class="form-control" placeholder="Password..."></div>' : '');
+            
+            confirmCallback = callback;
+            const modal = new bootstrap.Modal(document.getElementById('confirmModal'));
+            modal.show();
+        }
+
+        document.getElementById('confirmModalActionBtn').onclick = function() {
+            if (confirmCallback) confirmCallback();
+            bootstrap.Modal.getInstance(document.getElementById('confirmModal')).hide();
+        };
+
+        // 1. Load directory into dropdown
+        membersRef.on('value', (snapshot) => {
+            const select = document.getElementById('memberSelect');
+            select.innerHTML = '<option value="" selected disabled>-- Choose your name --</option>';
+            
+            const data = snapshot.val();
+            if (!data) {
+                select.innerHTML = '<option value="" disabled>No members found in directory</option>';
+                return;
+            }
+
+            let membersList = Object.keys(data).map(id => ({ id, ...data[id] }));
+            membersList.sort((a, b) => a.name.localeCompare(b.name));
+
+            membersList.forEach(m => {
+                let opt = document.createElement('option');
+                opt.value = m.name;
+                opt.textContent = `${m.name} (P: ${m.power || 0}M)`;
+                select.appendChild(opt);
+            });
+        });
+
+        // 2. Register member & trigger automatic real-time allocation
+        document.getElementById('vikingForm').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const playerName = document.getElementById('memberSelect').value;
+            if (!playerName) return;
+
+            vikingPlayersRef.orderByChild('name').equalTo(playerName).once('value', (snapshot) => {
+                if (!snapshot.exists()) {
+                    const newRef = vikingPlayersRef.push();
+                    newRef.set({
+                        name: playerName,
+                        count: 0,
+                        registeredAt: Date.now()
+                    }).then(() => {
+                        document.getElementById('vikingForm').reset();
+                        runAutomatedAllocation(playerName);
+                    });
+                } else {
+                    showInfoModal("Already Registered", `<strong>${playerName}</strong> is already registered on the Viking list.`);
+                    document.getElementById('vikingForm').reset();
+                }
+            });
+        });
+
+        // 3. Automated Fairness Allocation Engine
+        function runAutomatedAllocation(justRegisteredName = null) {
+            vikingPlayersRef.once('value', (snapshot) => {
+                const data = snapshot.val();
+                if (!data) return;
+
+                let playersList = [];
+                for (let id in data) {
+                    playersList.push({ id: id, name: data[id].name, count: data[id].count || 0 });
+                }
+
+                // Fairness sorting: lowest count first, random tie-breaker
+                playersList.sort((a, b) => {
+                    if (a.count !== b.count) {
+                        return a.count - b.count;
+                    }
+                    return Math.random() - 0.5;
+                });
+
+                const waves = [
+                    { name: "Day 1 - Wave 10", limit: 15, assigned: [] },
+                    { name: "Day 1 - Wave 20", limit: 15, assigned: [] },
+                    { name: "Day 2 - Wave 10", limit: 15, assigned: [] },
+                    { name: "Day 2 - Wave 20", limit: 15, assigned: [] }
+                ];
+
+                let playerIndex = 0;
+                let updates = {};
+
+                for (let wave of waves) {
+                    while (wave.assigned.length < wave.limit && playerIndex < playersList.length) {
+                        let selectedPlayer = playersList[playerIndex];
+                        wave.assigned.push(selectedPlayer);
+                        updates[selectedPlayer.id + '/count'] = selectedPlayer.count + 1;
+                        playerIndex++;
+                    }
+                }
+
+                let unassigned = playersList.slice(playerIndex);
+
+                db.ref().update({
+                    'viking_allocations': {
+                        waves: waves,
+                        unassigned: unassigned
+                    }
+                }).then(() => {
+                    vikingPlayersRef.update(updates);
+
+                    if (justRegisteredName) {
+                        let assignedWave = null;
+                        for (let wave of waves) {
+                            if (wave.assigned.some(p => p.name === justRegisteredName)) {
+                                assignedWave = wave.name;
+                                break;
+                            }
+                        }
+
+                        const feedbackBox = document.getElementById('registrationFeedback');
+                        if (assignedWave) {
+                            feedbackBox.innerHTML = `<div class="alert alert-success py-2 mb-0">✅ Success! <strong>${justRegisteredName}</strong> has been assigned to: <strong>${assignedWave}</strong>.</div>`;
+                            showInfoModal("Registration Confirmed", `Welcome to the event, <strong>${justRegisteredName}</strong>!<br><br>You have been automatically assigned to: <span class="text-warning fw-bold">${assignedWave}</span>.`);
+                        } else {
+                            feedbackBox.innerHTML = `<div class="alert alert-warning py-2 mb-0">⏳ <strong>${justRegisteredName}</strong>: HQ is full (60 slots reached). You are placed in priority overflow for next time!</div>`;
+                            showInfoModal("Registration Note", `Hello <strong>${justRegisteredName}</strong>,<br><br>All 60 HQ slots are currently full. Don't worry, you are safely registered and will have <strong>priority for the next allocation</strong>!`);
+                        }
+                    }
+                });
+            });
+        }
+
+        // Real-time listener for registered members list
+        vikingPlayersRef.on('value', (snapshot) => {
+            const container = document.getElementById('inscritsContainer');
+            container.innerHTML = '';
+            
+            const data = snapshot.val();
+            if (!data) {
+                container.innerHTML = '<p class="text-muted">No registrations yet.</p>';
+                document.getElementById('countInscrits').innerText = '0';
+                return;
+            }
+
+            let count = 0;
+            let html = '<ul class="list-group list-group-flush">';
+            for (let id in data) {
+                let player = data[id];
+                count++;
+                html += `
+                    <li class="list-group-item bg-dark text-light d-flex justify-content-between align-items-center py-2">
+                        <span><strong>${player.name}</strong> <br><small class="text-warning">HQ Selections: ${player.count || 0}</small></span>
+                        <button class="btn btn-outline-danger btn-sm" onclick="promptRemovePlayer('${id}', '${player.name}')">✕</button>
+                    </li>
+                `;
+            }
+            html += '</ul>';
+            container.innerHTML = html;
+            document.getElementById('countInscrits').innerText = count;
+        });
+
+        window.promptRemovePlayer = function(id, name) {
+            showConfirmModal("Remove Registration", `Are you sure you want to remove <strong>${name}</strong> from the registrations?`, false, function() {
+                vikingPlayersRef.child(id).remove().then(() => {
+                    runAutomatedAllocation();
+                });
+            });
+        };
+
+        // Reset Event Session Modal Trigger
+        window.openResetModal = function() {
+            showConfirmModal("Reset Event Session", "Are you sure you want to reset the event for a new session? This will clear current registrations and schedules, but player fairness history counts will be preserved.", true, function() {
+                const passwordInput = document.getElementById('resetPasswordInput');
+                if (!passwordInput || passwordInput.value !== "KASPERNR1") {
+                    showInfoModal("Error", "Incorrect password!");
+                    return;
+                }
+
+                db.ref().update({
+                    'viking_allocations': null,
+                    'viking_players': null
+                }).then(() => {
+                    document.getElementById('registrationFeedback').innerHTML = '';
+                    showInfoModal("Success", "Event successfully reset for a new session!");
+                }).catch((error) => {
+                    console.error("Reset error: ", error);
+                    showInfoModal("Error", "An error occurred during reset.");
+                });
+            });
+        };
+
+        // Real-time display of allocated waves
+        allocationRef.on('value', (snapshot) => {
+            const container = document.getElementById('wavesContainer');
+            const data = snapshot.val();
+
+            if (!data || !data.waves) {
+                container.innerHTML = '<p class="text-muted">No allocation generated yet. Waiting for registrations...</p>';
+                return;
+            }
+
+            let html = '<div class="row">';
+            data.waves.forEach((wave) => {
+                html += `
+                    <div class="col-md-6 mb-3">
+                        <div class="card bg-dark text-light p-3 border-warning h-100">
+                            <h5 class="text-warning mb-2">${wave.name} (${wave.assigned ? wave.assigned.length : 0}/15)</h5>
+                            <ul class="list-unstyled small m-0">
+                `;
+                if (wave.assigned && wave.assigned.length > 0) {
+                    wave.assigned.forEach(p => {
+                        html += `<li class="py-1 border-bottom border-secondary">• ${p.name} <span class="text-muted float-end">(Total: ${p.count})</span></li>`;
+                    });
+                } else {
+                    html += `<li class="text-muted">No members assigned yet</li>`;
+                }
+                html += `
+                            </ul>
+                        </div>
+                    </div>
+                `;
+            });
+            html += '</div>';
+
+            if (data.unassigned && data.unassigned.length > 0) {
+                html += `
+                    <div class="alert alert-danger mt-3 mb-0 p-2">
+                        <strong>Overflow (unassigned - priority for next time):</strong> 
+                        ${data.unassigned.map(p => p.name).join(', ')}
+                    </div>
+                `;
+            }
+
+            container.innerHTML = html;
+        });
+    </script>
+</body>
+</html>
